@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<title>Feliz mes mi tayi</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; overflow: hidden; background: #000; }
+  body { font-family: ui-monospace, Menlo, Consolas, monospace; touch-action: none;
+         -webkit-user-select: none; user-select: none; }
+  canvas { position: fixed; top: 0; left: 0; width: 100%; height: 100%; }
+  #texto { position: fixed; left: 0; right: 0; bottom: 0; pointer-events: none; text-align: center;
+           padding: 0 18px calc(env(safe-area-inset-bottom) + 12px); }
+  #mensaje { min-height: 6em; font-size: 15px; line-height: 1.45; font-weight: 600;
+             display: flex; align-items: center; justify-content: center; }
+  #firma { font-size: 11px; line-height: 1.4; margin-top: 6px; text-wrap: balance; }
+  #musica { position: fixed; display: none; border: 0; border-radius: 8px; width: 46px; height: 40px;
+            top: calc(env(safe-area-inset-top) + 12px); left: 14px; font: 20px ui-monospace, Menlo, monospace; }
+  #inicio { position: fixed; inset: 0; width: 100%; border: 0; background: #000; color: #ff87af;
+            font: 600 18px ui-monospace, Menlo, monospace; z-index: 2; }
+</style>
+</head>
+<body>
+<canvas id="lienzo"></canvas>
+<div id="texto"><div id="mensaje"></div><div id="firma"></div></div>
+<button id="musica" aria-label="Pausar o seguir la canción">&#9835;&#xFE0E;</button>
+<button id="inicio" disabled>cargando...</button>
+<audio id="cancion" src="cancion.mp3" loop preload="auto" playsinline></audio>
+
+<script src="https://cdn.jsdelivr.net/npm/pyodide@314.0.8/pyodide.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const lienzo = $("lienzo"), ctx = lienzo.getContext("2d", { alpha: false });
+const audio = $("cancion"), inicio = $("inicio"), musica = $("musica");
+
+// los mismos 256 colores de la terminal
+function color(n) {
+  if (n >= 232) { const g = 8 + 10 * (n - 232); return `rgb(${g},${g},${g})`; }
+  const s = [0, 95, 135, 175, 215, 255], v = n - 16;
+  return `rgb(${s[Math.floor(v / 36)]},${s[Math.floor(v / 6) % 6]},${s[v % 6]})`;
+}
+
+let cols, rows, cw, ch, ox, oy, msgRows;
+const letras = new Map();   // cada letra+color se dibuja una vez y se reutiliza
+
+function medir() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const w = Math.round(lienzo.clientWidth * dpr), h = Math.round(lienzo.clientHeight * dpr);
+  lienzo.width = w; lienzo.height = h;
+  cw = Math.max(3, Math.floor(h > w ? w / 74 : Math.max(h / 110, w / 180)));
+  ch = cw * 2;
+  cols = Math.ceil(w / cw); rows = Math.ceil(h / ch);
+  ox = Math.floor((w - cols * cw) / 2); oy = 0;
+  msgRows = Math.ceil($("texto").offsetHeight * dpr / ch);
+  letras.clear();
+}
+
+function letra(code, ink) {
+  const key = code * 256 + ink;
+  let img = letras.get(key);
+  if (!img) {
+    img = document.createElement("canvas");
+    img.width = cw; img.height = ch;
+    const c = img.getContext("2d");
+    c.font = `bold ${Math.round(cw * 1.7)}px ui-monospace, Menlo, Consolas, monospace`;
+    c.textAlign = "center"; c.textBaseline = "middle"; c.fillStyle = color(ink);
+    c.fillText(String.fromCharCode(code) + (code === 0x2665 ? "︎" : ""), cw / 2, ch / 2);
+    letras.set(key, img);
+  }
+  return img;
+}
+
+function pintar(text, ink, back) {
+  ctx.fillStyle = "#000"; ctx.fillRect(0, 0, lienzo.width, lienzo.height);
+  let i = 0, last = 0;
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++, i++) {
+      const x = ox + c * cw, y = oy + r * ch;
+      if (back[i]) {
+        if (back[i] !== last) { last = back[i]; ctx.fillStyle = color(last); }
+        ctx.fillRect(x, y, cw, ch);
+      }
+      const code = text[2 * i] | (text[2 * i + 1] << 8);
+      if (code !== 32) ctx.drawImage(letra(code, ink[i]), x, y);
+    }
+  }
+}
+
+let ultimoTexto = "";
+function escribir(msg, lo, hi, typing, inks, shift) {
+  const clave = [msg, lo, hi, typing, shift, inks[0]].join("|");
+  if (clave === ultimoTexto) return;
+  ultimoTexto = clave;
+  const caja = document.createElement("div");
+  Array.from(msg).forEach((letraTexto, i) => {
+    const span = document.createElement("span");
+    const visible = i >= lo && i < hi;
+    const cursor = i === hi && typing;
+    span.textContent = cursor ? "_" : letraTexto;
+    span.style.color = visible || cursor ? color(inks[(i + shift) % inks.length]) : "transparent";
+    caja.appendChild(span);
+  });
+  $("mensaje").replaceChildren(caja);
+}
+
+async function cargar() {
+  const py = await loadPyodide({ indexURL: "https://cdn.jsdelivr.net/npm/pyodide@314.0.8/" });
+  for (const nombre of ["ramo.py", "movil.py"]) {
+    const res = await fetch(nombre);
+    if (!res.ok) throw new Error("falta " + nombre);
+    py.FS.writeFile(nombre, await res.text());
+  }
+  py.runPython("import sys; sys.path.insert(0, '.')");
+  return py.pyimport("movil");
+}
+
+function arrancar(movil) {
+  $("firma").textContent = movil.SIGNATURE;
+  medir();
+  window.addEventListener("resize", medir);
+
+  let comienzo = null, antes = null;
+  function cuadro(ahora) {
+    requestAnimationFrame(cuadro);
+    if (comienzo === null) comienzo = antes = ahora;
+    if (ahora - antes < 1000 / 24 - 4 && ahora !== comienzo) return;
+    const t = (ahora - comienzo) / 1000, dt = Math.min(0.1, (ahora - antes) / 1000);
+    antes = ahora;
+    const sonando = audio.currentTime > 0;
+    const res = movil.step(t, dt, cols, rows, msgRows, sonando ? audio.currentTime : t % 224, audio.paused);
+    const [text, ink, back, msg, lo, hi, typing, inks, shift, pulso, dia] =
+      res.toJs({ create_pyproxies: false });
+    res.destroy();
+    pintar(text, ink, back);
+    escribir(msg, lo, hi, typing, inks, shift);
+    $("firma").style.color = color(pulso);
+    musica.style.background = color(dia ? 225 : 53);
+    musica.style.color = color(dia ? 89 : 225);
+  }
+  requestAnimationFrame(cuadro);
+
+  lienzo.addEventListener("pointerdown", e => {
+    const dpr = lienzo.width / lienzo.clientWidth;
+    movil.tap(Math.floor((e.clientX * dpr - ox) / cw), Math.floor((e.clientY * dpr - oy) / ch));
+  });
+}
+
+const icono = () => { musica.textContent = (audio.paused ? "►" : "♫") + "︎"; };
+audio.addEventListener("play", icono);
+audio.addEventListener("pause", icono);
+musica.addEventListener("click", () => audio.paused ? audio.play() : audio.pause());
+
+cargar().then(movil => {
+  inicio.disabled = false;
+  inicio.textContent = "♥︎ toca para abrir";
+  inicio.addEventListener("click", () => {
+    audio.play().catch(icono);   // el iPhone solo deja sonar despues de un toque
+    inicio.remove();
+    musica.style.display = "block";
+    arrancar(movil);
+  }, { once: true });
+}).catch(err => {
+  console.error(err);
+  inicio.textContent = "no se pudo cargar, recarga la página";
+});
+</script>
+</body>
+</html>
